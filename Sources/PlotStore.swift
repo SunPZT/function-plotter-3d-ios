@@ -9,6 +9,7 @@ final class PlotStore: ObservableObject {
     @Published var showError = false
     @Published var showSettings = false
     @Published var shareImage: UIImage?
+    @Published var rendererError: String?
 
     static let palette = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd",
                           "#ff7f0e", "#17becf", "#8c564b", "#e377c2"]

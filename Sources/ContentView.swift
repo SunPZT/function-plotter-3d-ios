@@ -49,6 +49,14 @@ struct ContentView: View {
         } message: {
             Text(store.errorMessage ?? "")
         }
+        .alert("图形初始化失败", isPresented: Binding(
+            get: { store.rendererError != nil },
+            set: { if !$0 { store.rendererError = nil } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(store.rendererError ?? "")
+        }
         .sheet(isPresented: Binding(
             get: { store.shareImage != nil },
             set: { if !$0 { store.shareImage = nil } }

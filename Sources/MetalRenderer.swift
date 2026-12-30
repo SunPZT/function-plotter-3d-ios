@@ -109,13 +109,71 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     // 快照回调
     var snapshotHandler: ((UIImage?) -> Void)?
 
+    /// 内嵌着色器源码：即使打包的 default.metallib 在真机上加载失败也能正常渲染
+    private static let embeddedShader = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct VertexIn {
+        float3 position [[attribute(0)]];
+        float3 normal   [[attribute(1)]];
+        float4 color    [[attribute(2)]];
+    };
+    struct VertexOut {
+        float4 position [[position]];
+        float3 normal;
+        float3 worldPos;
+        float4 color;
+    };
+    struct Uniforms {
+        float4x4 mvp;
+        float4 eye;
+        float4 lightDir;
+        float ambient;
+        float _pad0;
+        float _pad1;
+        float _pad2;
+    };
+    vertex VertexOut vs_main(VertexIn in [[stage_in]],
+                             constant Uniforms& u [[buffer(1)]]) {
+        VertexOut o;
+        o.position  = u.mvp * float4(in.position, 1.0);
+        o.normal    = in.normal;
+        o.worldPos  = in.position;
+        o.color     = in.color;
+        return o;
+    }
+    fragment float4 fs_surface(VertexOut in [[stage_in]],
+                               constant Uniforms& u [[buffer(1)]]) {
+        float3 N = normalize(in.normal);
+        float3 V = normalize(u.eye.xyz - in.worldPos);
+        if (dot(N, V) < 0.0) N = -N;
+        float3 L = normalize(u.lightDir.xyz);
+        float3 H = normalize(L + V);
+        float diff = max(dot(N, L), 0.0);
+        float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.28;
+        float rim  = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
+        float3 c   = in.color.rgb * (u.ambient + diff * 0.76) + float3(spec + rim);
+        return float4(c, in.color.a);
+    }
+    fragment float4 fs_line(VertexOut in [[stage_in]]) {
+        return in.color;
+    }
+    """
+
+    private static func fail(_ code: Int, _ msg: String) -> NSError {
+        NSError(domain: "FunctionPlotter3D", code: code,
+                userInfo: [NSLocalizedDescriptionKey: msg])
+    }
+
     init(view: MTKView) throws {
         guard let dev = MTLCreateSystemDefaultDevice() else {
-            throw NSError(domain: "Metal", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "此设备不支持 Metal"])
+            throw Self.fail(1, "此设备不支持 Metal")
+        }
+        guard let queue = dev.makeCommandQueue() else {
+            throw Self.fail(2, "无法创建图形队列")
         }
         self.device = dev
-        self.commandQueue = dev.makeCommandQueue()!
+        self.commandQueue = queue
         self.view = view
 
         view.device = dev
@@ -125,15 +183,24 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         view.autoResizeDrawable = true
         view.isPaused = true
         view.enableSetNeedsDisplay = true
-        view.sampleCount = 4   // 4x MSAA，边缘平滑且不掉帧
+        view.sampleCount = 1   // 关闭 MSAA：移动端更稳、更快，导出图片也更可靠
 
-        guard let lib = dev.makeDefaultLibrary() else {
-            throw NSError(domain: "Metal", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "着色器加载失败"])
+        let lib: MTLLibrary
+        if let def = dev.makeDefaultLibrary(),
+           def.makeFunction(name: "vs_main") != nil,
+           def.makeFunction(name: "fs_surface") != nil,
+           def.makeFunction(name: "fs_line") != nil {
+            lib = def
+        } else if let embed = try? dev.makeLibrary(source: Self.embeddedShader, options: nil) {
+            lib = embed
+        } else {
+            throw Self.fail(3, "着色器加载失败")
         }
-        let vs = lib.makeFunction(name: "vs_main")!
-        let fsS = lib.makeFunction(name: "fs_surface")!
-        let fsL = lib.makeFunction(name: "fs_line")!
+        guard let vs = lib.makeFunction(name: "vs_main"),
+              let fsS = lib.makeFunction(name: "fs_surface"),
+              let fsL = lib.makeFunction(name: "fs_line") else {
+            throw Self.fail(4, "着色器函数缺失")
+        }
 
         let desc = MTLVertexDescriptor()
         desc.attributes[0].format = .float3
@@ -155,22 +222,25 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         pipeDesc.fragmentFunction = fsS
         pipeDesc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         pipeDesc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-        pipeDesc.rasterSampleCount = 4
+        pipeDesc.rasterSampleCount = 1
         pipelineSurface = try dev.makeRenderPipelineState(descriptor: pipeDesc)
-
         pipeDesc.fragmentFunction = fsL
         pipelineLine = try dev.makeRenderPipelineState(descriptor: pipeDesc)
 
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .less
         d.isDepthWriteEnabled = true
-        depthState = dev.makeDepthStencilState(descriptor: d)!
         let dl = MTLDepthStencilDescriptor()
         dl.depthCompareFunction = .less
         dl.isDepthWriteEnabled = false
-        depthStateLine = dev.makeDepthStencilState(descriptor: dl)!
-
-        uniformBuffer = dev.makeBuffer(length: 256 * 3, options: .storageModeShared)!
+        guard let ds = dev.makeDepthStencilState(descriptor: d),
+              let dsl = dev.makeDepthStencilState(descriptor: dl),
+              let ub = dev.makeBuffer(length: 256 * 3, options: .storageModeShared) else {
+            throw Self.fail(5, "无法创建渲染状态")
+        }
+        depthState = ds
+        depthStateLine = dsl
+        uniformBuffer = ub
         super.init()
         view.delegate = self
         rebuildGeometry()
@@ -331,7 +401,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         uniformSlot = (uniformSlot + 1) % 3
         let base = uniformSlot * 256
-        uniformBuffer.contents().advanced(by: base).copyMemory(from: &u, byteCount: MemoryLayout<Uniforms>.stride)
+        uniformBuffer.storeBytes(of: u, toByteOffset: base, as: Uniforms.self)
 
         guard let cmd = commandQueue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) else { return }
@@ -369,8 +439,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let bpr = w * 4
         let raw = UnsafeMutableRawPointer.allocate(byteCount: bpr * h, alignment: 64)
         defer { raw.deallocate() }
-        texture.getBytes(raw, bytesPerRow: bpr,
-                         from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        guard texture.sampleCount == 1 else { return nil }
+        do {
+            try texture.getBytes(raw, bytesPerRow: bpr,
+                                 from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        } catch { return nil }
         // BGRA -> RGBA
         let ptr = raw.assumingMemoryBound(to: UInt8.self)
         for i in stride(from: 0, to: bpr * h, by: 4) {

@@ -10,7 +10,7 @@ struct MetalView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
 
     func makeUIView(context: Context) -> MTKView {
-        let v = MTKView(frame: .zero, device: nil)
+        let v = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         v.isUserInteractionEnabled = true
         v.backgroundColor = UIColor(red: 0.97, green: 0.98, blue: 1.0, alpha: 1)
         context.coordinator.attach(to: v)
@@ -33,10 +33,14 @@ struct MetalView: UIViewRepresentable {
         }
 
         func attach(to v: MTKView) {
-            let r = try! MetalRenderer(view: v)
-            self.renderer = r
-            store.bind(renderer: r)
-            installGestures(on: v)
+            do {
+                let r = try MetalRenderer(view: v)
+                self.renderer = r
+                store.bind(renderer: r)
+                installGestures(on: v)
+            } catch {
+                store.rendererError = "图形初始化失败：\(error.localizedDescription)"
+            }
         }
 
         private func installGestures(on v: MTKView) {

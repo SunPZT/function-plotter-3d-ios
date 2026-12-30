@@ -163,11 +163,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .less
-        d.depthWriteEnabled = true
+        d.isDepthWriteEnabled = true
         depthState = dev.makeDepthStencilState(descriptor: d)!
         let dl = MTLDepthStencilDescriptor()
         dl.depthCompareFunction = .less
-        dl.depthWriteEnabled = false
+        dl.isDepthWriteEnabled = false
         depthStateLine = dev.makeDepthStencilState(descriptor: dl)!
 
         uniformBuffer = dev.makeBuffer(length: 256 * 3, options: .storageModeShared)!
@@ -324,7 +324,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             distance * cp * cos(yaw))
         let proj = matPerspective(fovy: 0.82, aspect: aspect, near: 0.1, far: 200)
         let viewM = matLookAt(eye: eye, target: target, up: SIMD3<Float>(0, 1, 0))
-        let u = Uniforms(mvp: proj * viewM,
+        var u = Uniforms(mvp: proj * viewM,
                          eye: SIMD4<Float>(eye.x, eye.y, eye.z, 0),
                          lightDir: SIMD4<Float>(0.45, 0.82, 0.35, 0),
                          ambient: settings.ambient)
@@ -333,8 +333,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let base = uniformSlot * 256
         uniformBuffer.contents().advanced(by: base).copyMemory(from: &u, byteCount: MemoryLayout<Uniforms>.stride)
 
-        guard let cmd = commandQueue.makeCommandBuffer() else { return }
-        let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc)
+        guard let cmd = commandQueue.makeCommandBuffer(),
+              let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) else { return }
         enc.setCullMode(.none)
         enc.setVertexBuffer(uniformBuffer, offset: base, index: 1)
         enc.setDepthStencilState(depthStateLine)

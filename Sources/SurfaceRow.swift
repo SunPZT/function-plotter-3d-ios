@@ -1,14 +1,12 @@
 import SwiftUI
 
+/// 无定时器、无嵌套延时闭包：右滑露出红底「删除」，松手即移除，
+/// 由 SwiftUI 自己完成视图生命周期管理，避免异步闭包捕获 View 状态导致卡死。
 struct SurfaceRow: View {
     @ObservedObject var store: PlotStore
     let item: SurfaceInput
 
     @State private var offset: CGFloat = 0
-    @State private var deleting = false
-    @State private var blurRadius: CGFloat = 0
-    @State private var collapsed = false
-    @State private var removed = false
 
     private var color: Color { Color(hex: item.colorHex) }
 
@@ -17,12 +15,28 @@ struct SurfaceRow: View {
             deleteBackground
             rowContent
                 .offset(x: offset)
-                .blur(radius: blurRadius)
         }
-        .frame(height: collapsed ? 0 : 44)
-        .opacity(collapsed ? 0 : 1)
+        .frame(height: 44)
         .clipped()
-        .simultaneousGesture(swipeGesture)
+        .gesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { v in
+                    if v.translation.width > 0 {
+                        offset = min(104, v.translation.width)
+                    }
+                }
+                .onEnded { v in
+                    if v.translation.width > 66 {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            store.remove(item.id)
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                            offset = 0
+                        }
+                    }
+                }
+        )
     }
 
     private var deleteBackground: some View {
@@ -72,7 +86,9 @@ struct SurfaceRow: View {
             }
             .buttonStyle(.plain)
 
-            Button { startDelete() } label: {
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) { store.remove(item.id) }
+            } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.secondary)
@@ -87,38 +103,6 @@ struct SurfaceRow: View {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.5), lineWidth: 0.9)
         )
-    }
-
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 14)
-            .onChanged { v in
-                guard !deleting, v.translation.width > 0 else { return }
-                offset = min(104, v.translation.width)
-            }
-            .onEnded { v in
-                guard !deleting else { return }
-                if v.translation.width > 66 { startDelete() }
-                else { withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { offset = 0 } }
-            }
-    }
-
-    private func startDelete() {
-        guard !deleting, !removed else { return }
-        deleting = true
-        withAnimation(.easeOut(duration: 0.18)) { offset = 104 }
-        // 单个延时闭包完成后续动画与移除，避免多个嵌套闭包叠加触发重复重建
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-            guard self.deleting, !self.removed else { return }
-            withAnimation(.easeInOut(duration: 0.22)) {
-                self.blurRadius = 8
-                self.collapsed = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-                guard self.deleting, !self.removed else { return }
-                self.removed = true
-                self.store.remove(self.item.id)
-            }
-        }
     }
 }
 

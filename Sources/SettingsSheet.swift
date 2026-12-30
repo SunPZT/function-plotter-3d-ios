@@ -19,7 +19,7 @@ struct SettingsSheet: View {
                             Text("画质与性能").font(.headline)
                             stepperRow("网格精度",
                                        value: store.settings.resolution,
-                                       range: 32...140, step: 16,
+                                       range: 32...120, step: 16,
                                        format: { "\($0) × \($0)" }) { v in
                                 store.updateSettings { $0.resolution = v }
                             }

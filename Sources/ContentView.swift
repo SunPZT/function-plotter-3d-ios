@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var store = PlotStore()
     @State private var input = ""
+    @State private var camera = Camera3D.default
 
     var body: some View {
         ZStack {
@@ -22,6 +23,7 @@ struct ContentView: View {
                             ForEach(store.surfaces) { s in
                                 SurfaceRow(store: store, item: s)
                                     .frame(width: 250)
+                                    .transition(.opacity.combined(with: .move(edge: .trailing)))
                             }
                         }
                         .padding(.horizontal, 14)
@@ -30,7 +32,7 @@ struct ContentView: View {
                 }
 
                 ZStack(alignment: .topTrailing) {
-                    MetalView(store: store)
+                    PlotCanvas(store: store, camera: $camera)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(
@@ -60,14 +62,6 @@ struct ContentView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             Text(store.errorMessage ?? "")
-        }
-        .alert("图形初始化失败", isPresented: Binding(
-            get: { store.rendererError != nil },
-            set: { if !$0 { store.rendererError = nil } }
-        )) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text(store.rendererError ?? "")
         }
         .sheet(isPresented: Binding(
             get: { store.shareImage != nil },
@@ -114,8 +108,12 @@ struct ContentView: View {
             Text("三维函数绘图器")
                 .font(.system(size: 17, weight: .semibold))
             Spacer()
-            toolButton("arrow.counterclockwise", title: "复位视角") { store.resetCamera() }
-            toolButton("square.and.arrow.up", title: "导出图片") { store.exportPNG() }
+            toolButton("arrow.counterclockwise", title: "复位视角") {
+                withAnimation(.easeOut(duration: 0.25)) { camera = .default }
+            }
+            toolButton("square.and.arrow.up", title: "导出图片") {
+                store.exportPNG(camera: camera)
+            }
             toolButton("gearshape", title: "设置") { store.showSettings = true }
         }
         .padding(.horizontal, 16)

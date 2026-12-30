@@ -63,7 +63,7 @@ struct SurfaceRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
-                withAnimation(.easeOut(duration: 0.18)) { store.toggleVisible(item.id) }
+                store.toggleVisible(item.id)
             } label: {
                 Image(systemName: item.visible ? "eye" : "eye.slash")
                     .font(.system(size: 13))
@@ -105,19 +105,19 @@ struct SurfaceRow: View {
     private func startDelete() {
         guard !deleting, !removed else { return }
         deleting = true
-        withAnimation(.easeOut(duration: 0.20)) { offset = 104 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+        withAnimation(.easeOut(duration: 0.18)) { offset = 104 }
+        // 单个延时闭包完成后续动画与移除，避免多个嵌套闭包叠加触发重复重建
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
             guard self.deleting, !self.removed else { return }
-            withAnimation(.easeInOut(duration: 0.26)) { self.blurRadius = 8 }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.52) {
-            guard self.deleting, !self.removed else { return }
-            withAnimation(.easeIn(duration: 0.24)) { self.collapsed = true }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.80) {
-            guard self.deleting, !self.removed else { return }
-            self.removed = true
-            self.store.remove(self.item.id)
+            withAnimation(.easeInOut(duration: 0.22)) {
+                self.blurRadius = 8
+                self.collapsed = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                guard self.deleting, !self.removed else { return }
+                self.removed = true
+                self.store.remove(self.item.id)
+            }
         }
     }
 }

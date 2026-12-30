@@ -10,11 +10,13 @@ final class PlotStore: ObservableObject {
     @Published var showSettings = false
     @Published var shareImage: UIImage?
     @Published var rendererError: String?
+    @Published var diagInfo = ""
 
     static let palette = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd",
                           "#ff7f0e", "#17becf", "#8c564b", "#e377c2"]
     private weak var renderer: MetalRenderer?
     private let saveKey = "function_plotter_3d_v1"
+    private var rebuildPending = false
 
     init() {
         restore()
@@ -29,13 +31,21 @@ final class PlotStore: ObservableObject {
         renderer.surfaces = surfaces
         renderer.settings = settings
         renderer.rebuildGeometry()
+        diagInfo = renderer.diagInfo
     }
 
+    /// 合并连续变更，每轮 runloop 最多重建一次几何，避免快速增删/调滑块时堆积重建
     private func sync() {
         guard let r = renderer else { return }
         r.surfaces = surfaces
         r.settings = settings
-        r.rebuildGeometry()
+        guard !rebuildPending else { return }
+        rebuildPending = true
+        DispatchQueue.main.async { [weak self, weak r] in
+            self?.rebuildPending = false
+            r?.rebuildGeometry()
+            self?.diagInfo = r?.diagInfo ?? ""
+        }
     }
 
     @discardableResult

@@ -28,7 +28,7 @@ struct PlotSettings {
 
 // MARK: - 顶点 / Uniform
 
-/// 三个 SIMD4 字段保证 Swift 内存布局与 Metal 顶点描述符严格一致（16 字节对齐，stride 48）
+/// 三个 SIMD4 字段，48 字节，与 Metal 的 Vert 结构体严格一一对应
 private struct SurfaceVertex {
     var position: SIMD4<Float>
     var normal: SIMD4<Float>
@@ -62,7 +62,7 @@ private func matLookAt(eye: SIMD3<Float>, target: SIMD3<Float>, up: SIMD3<Float>
 private func matPerspective(fovy: Float, aspect: Float, near: Float, far: Float) -> matrix_float4x4 {
     let f = 1.0 / tan(fovy * 0.5)
     var m = matrix_float4x4()
-    m.columns.0 = SIMD4<Float>(f / aspect, 0, 0, 0)
+    m.columns.0 = SIMD4<Float>(f / max(aspect, 0.05), 0, 0, 0)
     m.columns.1 = SIMD4<Float>(0, f, 0, 0)
     m.columns.2 = SIMD4<Float>(0, 0, far / (near - far), -1)
     m.columns.3 = SIMD4<Float>(0, 0, far * near / (near - far), 0)
@@ -71,11 +71,12 @@ private func matPerspective(fovy: Float, aspect: Float, near: Float, far: Float)
 
 // MARK: - 渲染器
 
-/// 性能要点：
-/// 1. 曲面顶点/法线/索引只在表达式或设置变化时重建一次，写入 MTLBuffer；
-/// 2. 拖动旋转、捏合缩放时只更新三缓冲的 Uniforms（104 字节），不分配内存、不重算几何；
-/// 3. MTKView 按需绘制，静止时 GPU 完全空闲；
-/// 4. 所有手势直接改下面的相机标量，不经过 SwiftUI @State，故绝不触发界面重组。
+/// 性能与稳定性要点：
+/// 1. 曲面顶点/法线/颜色只在表达式或设置变化时重建，写入独立 MTLBuffer；
+/// 2. 拖动旋转、捏合缩放时只更新三缓冲 Uniforms（112 字节），不分配内存、不重算几何；
+/// 3. 无索引缓冲、无 MTLVertexDescriptor：着色器按 vertex_id 直接读 buffer(0)，
+///    彻底规避 A11 驱动在索引偏移/顶点属性映射上的 hang；
+/// 4. 所有手势直接改相机标量，不经过 SwiftUI @State，故绝不触发界面重组。
 final class MetalRenderer: NSObject, MTKViewDelegate {
 
     // 相机状态（纯值，手势直接改，零开销）
@@ -87,6 +88,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     var settings = PlotSettings()
     var surfaces: [SurfaceInput] = []
+    var diagInfo = ""
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -99,12 +101,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private var uniformSlot = 0
 
     // 几何缓存（拖动时完全不动）
-    private var surfaceVertexBuffer: MTLBuffer?
-    private var surfaceIndexBuffer: MTLBuffer?
-    private var surfaceIndexCount = 0
+    private var surfaceDraws: [(buffer: MTLBuffer, vertexCount: Int)] = []
     private var lineVertexBuffer: MTLBuffer?
     private var lineVertexCount = 0
-    private var drawRanges: [(offset: Int, count: Int)] = []
+    private var rebuilding = false
 
     // 快照回调
     var snapshotHandler: ((UIImage?) -> Void)?
@@ -113,15 +113,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private static let embeddedShader = """
     #include <metal_stdlib>
     using namespace metal;
-    struct VertexIn {
-        float3 position [[attribute(0)]];
-        float3 normal   [[attribute(1)]];
-        float4 color    [[attribute(2)]];
-    };
-    struct VertexOut {
-        float4 position [[position]];
-        float3 normal;
-        float3 worldPos;
+    struct Vert {
+        float4 position;
+        float4 normal;
         float4 color;
     };
     struct Uniforms {
@@ -133,13 +127,21 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         float _pad1;
         float _pad2;
     };
-    vertex VertexOut vs_main(VertexIn in [[stage_in]],
+    struct VertexOut {
+        float4 position [[position]];
+        float3 normal;
+        float3 worldPos;
+        float4 color;
+    };
+    vertex VertexOut vs_main(constant Vert* verts [[buffer(0)]],
+                             uint vid [[vertex_id]],
                              constant Uniforms& u [[buffer(1)]]) {
+        Vert v = verts[vid];
         VertexOut o;
-        o.position  = u.mvp * float4(in.position, 1.0);
-        o.normal    = in.normal;
-        o.worldPos  = in.position;
-        o.color     = in.color;
+        o.position = u.mvp * float4(v.position.xyz, 1.0);
+        o.normal   = v.normal.xyz;
+        o.worldPos = v.position.xyz;
+        o.color    = v.color;
         return o;
     }
     fragment float4 fs_surface(VertexOut in [[stage_in]],
@@ -153,10 +155,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.28;
         float rim  = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
         float3 c   = in.color.rgb * (u.ambient + diff * 0.76) + float3(spec + rim);
-        return float4(c, in.color.a);
+        return float4(c, 1.0);
     }
     fragment float4 fs_line(VertexOut in [[stage_in]]) {
-        return in.color;
+        return float4(in.color.rgb, 1.0);
     }
     """
 
@@ -183,7 +185,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         view.autoResizeDrawable = true
         view.isPaused = true
         view.enableSetNeedsDisplay = true
-        view.sampleCount = 1   // 关闭 MSAA：移动端更稳、更快，导出图片也更可靠
+        view.sampleCount = 1
 
         let lib: MTLLibrary
         if let def = dev.makeDefaultLibrary(),
@@ -202,22 +204,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             throw Self.fail(4, "着色器函数缺失")
         }
 
-        let desc = MTLVertexDescriptor()
-        desc.attributes[0].format = .float3
-        desc.attributes[0].offset = 0
-        desc.attributes[0].bufferIndex = 0
-        desc.attributes[1].format = .float3
-        desc.attributes[1].offset = 16
-        desc.attributes[1].bufferIndex = 0
-        desc.attributes[2].format = .float4
-        desc.attributes[2].offset = 32
-        desc.attributes[2].bufferIndex = 0
-        desc.layouts[0].stride = 48
-        desc.layouts[0].stepRate = 1
-        desc.layouts[0].stepFunction = .perVertex
-
         let pipeDesc = MTLRenderPipelineDescriptor()
-        pipeDesc.vertexDescriptor = desc
         pipeDesc.vertexFunction = vs
         pipeDesc.fragmentFunction = fsS
         pipeDesc.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -232,9 +219,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         pipelineLine = try dev.makeRenderPipelineState(descriptor: pipeDesc)
 
         let d = MTLDepthStencilDescriptor()
-        d.depthCompareFunction = .less
+        d.depthCompareFunction = .lessEqual
         let dl = MTLDepthStencilDescriptor()
-        dl.depthCompareFunction = .less
+        dl.depthCompareFunction = .lessEqual
         #if compiler(>=6.0)
         d.isDepthWriteEnabled = true
         dl.isDepthWriteEnabled = false
@@ -253,6 +240,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         super.init()
         view.delegate = self
         rebuildGeometry()
+        // 视图刚创建时尺寸尚未确定，等布局完成后再补一帧，避免首帧空白
+        DispatchQueue.main.async { [weak self] in self?.requestDraw() }
     }
 
     func requestDraw() { view.setNeedsDisplay() }
@@ -274,8 +263,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     // MARK: - 几何重建（仅在函数/设置变化时调用，绝不在拖动时调用）
 
     func rebuildGeometry() {
+        guard !rebuilding else { return }
+        rebuilding = true
+        defer { rebuilding = false }
+
         let n = max(24, min(160, settings.resolution))
-        // 定义域兜底：正常数值之外一律回退默认范围，避免非有限值导致死循环或 NaN 几何
         var x0 = settings.xMin, x1 = settings.xMax
         var y0 = settings.yMin, y1 = settings.yMax
         if !x0.isFinite || !x1.isFinite || !y0.isFinite || !y1.isFinite ||
@@ -287,7 +279,6 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let count = n * n
 
         let active = surfaces.filter { $0.visible }
-        // 第一遍：采样所有曲面的 z，做统一的高度归一化
         var zGrid: [[Double]] = []
         var zMin = Double.infinity, zMax = -Double.infinity
         for s in active {
@@ -305,32 +296,37 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             }
             zGrid.append(grid)
         }
-        // 空函数列表或全非法采样时，避免 inf / NaN 进入高度计算
         let validZ = zMin.isFinite && zMax.isFinite && zMax >= zMin
         let zSpan = validZ ? max(zMax - zMin, 1e-6) : 2.0
-        // 抗极端值：用整幅跨度压缩，但限制高度缩放量级
         let heightScale: Double = settings.autoFitHeight ? 2.8 : 1.0
         let scale = heightScale / (settings.autoFitHeight ? zSpan : 3.0)
         let zMid = (settings.autoFitHeight && validZ) ? (zMin + zMax) * 0.5 : 0.0
+        let toY: (Double) -> Float = { v in
+            let t = (v - zMid) * scale
+            if !t.isFinite { return 0 }
+            return Float(max(-6.0, min(6.0, t)))
+        }
 
-        var verts: [SurfaceVertex] = []
-        var indices: [UInt32] = []
-        drawRanges.removeAll()
-
+        var newDraws: [(buffer: MTLBuffer, vertexCount: Int)] = []
         for (si, s) in active.enumerated() {
             let grid = zGrid[si]
             let col = colorFromHex(s.colorHex)
-            let base = UInt32(verts.count)
-            let toY: (Double) -> Float = { v in
-                Float(max(-6.0, min(6.0, (v - zMid) * scale)))
-            }
-            // 顶点 + 中心差分法线，一次算完存进 buffer
+            var verts: [SurfaceVertex] = []
+            verts.reserveCapacity((n - 1) * (n - 1) * 6)
+
+            // 先算网格顶点高度与法线
+            var px = [Float](repeating: 0, count: count)
+            var py = [Float](repeating: 0, count: count)
+            var pz = [Float](repeating: 0, count: count)
+            var nx = [Float](repeating: 0, count: count)
+            var ny = [Float](repeating: 0, count: count)
+            var nz = [Float](repeating: 0, count: count)
             for j in 0..<n {
                 for i in 0..<n {
                     let k = j * n + i
-                    let x = Float(x0 + Double(i) * dx)
-                    let z = Float(y0 + Double(j) * dy)
-                    let h = toY(grid[k])
+                    px[k] = Float(x0 + Double(i) * dx)
+                    py[k] = toY(grid[k])
+                    pz[k] = Float(y0 + Double(j) * dy)
                     let hl = toY(grid[j * n + max(i - 1, 0)])
                     let hr = toY(grid[j * n + min(i + 1, n - 1)])
                     let hd = toY(grid[max(j - 1, 0) * n + i])
@@ -340,35 +336,31 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                     var norm = cross(tz, tx)
                     let len = length(norm)
                     norm = len > 1e-6 ? norm / len : SIMD3<Float>(0, 1, 0)
-                    verts.append(SurfaceVertex(
-                        position: SIMD4<Float>(x, h, z, 0),
-                        normal: SIMD4<Float>(norm.x, norm.y, norm.z, 0), color: col))
+                    nx[k] = norm.x; ny[k] = norm.y; nz[k] = norm.z
                 }
             }
-            let idxStart = indices.count
+            // 非索引三角形列表（每格两三角形），彻底消除索引缓冲偏移问题
             for j in 0..<(n - 1) {
                 for i in 0..<(n - 1) {
-                    let a = base + UInt32(j * n + i)
+                    let a = j * n + i
                     let b = a + 1
-                    let c = a + UInt32(n)
+                    let c = a + n
                     let d = c + 1
-                    indices.append(contentsOf: [a, c, b, b, c, d])
+                    for k in [a, c, b, b, c, d] {
+                        verts.append(SurfaceVertex(
+                            position: SIMD4<Float>(px[k], py[k], pz[k], 0),
+                            normal: SIMD4<Float>(nx[k], ny[k], nz[k], 0),
+                            color: col))
+                    }
                 }
             }
-            drawRanges.append((idxStart, indices.count - idxStart))
+            if let buf = makeGeometryBuffer(from: verts) {
+                newDraws.append((buf, verts.count))
+            }
         }
+        surfaceDraws = newDraws
 
-        if verts.isEmpty {
-            surfaceVertexBuffer = nil
-            surfaceIndexBuffer = nil
-            surfaceIndexCount = 0
-        } else {
-            surfaceVertexBuffer = makeGeometryBuffer(from: verts)
-            surfaceIndexBuffer = makeGeometryBuffer(from: indices)
-            surfaceIndexCount = indices.count
-        }
-
-        // 网格 + 坐标轴（线段列表，合并成一个 buffer，一次 draw call）
+        // 网格 + 坐标轴（线段列表）
         var lines: [SurfaceVertex] = []
         var axisLen = Float(max(max(abs(x1), abs(x0)), max(abs(y1), abs(y0)), 6.0))
         if !axisLen.isFinite { axisLen = 6 }
@@ -399,6 +391,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         lineVertexCount = lines.count
         lineVertexBuffer = makeGeometryBuffer(from: lines)
 
+        let triCount = newDraws.reduce(0) { $0 + $1.vertexCount / 3 }
+        diagInfo = "\(newDraws.count) 个曲面 · \(triCount) 个三角面"
         requestDraw()
     }
 
@@ -434,23 +428,20 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
               let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) else { return }
         enc.setCullMode(.none)
         enc.setVertexBuffer(uniformBuffer, offset: base, index: 1)
-        // Metal 顶点与片元各有独立实参表：fs_surface 也读取 buffer(1)，必须单独绑定
         enc.setFragmentBuffer(uniformBuffer, offset: base, index: 1)
-        enc.setDepthStencilState(depthStateLine)
+
         enc.setRenderPipelineState(pipelineLine)
+        enc.setDepthStencilState(depthStateLine)
         if let lb = lineVertexBuffer, lineVertexCount > 0 {
             enc.setVertexBuffer(lb, offset: 0, index: 0)
             enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: lineVertexCount)
         }
-        if let vb = surfaceVertexBuffer, let ib = surfaceIndexBuffer, surfaceIndexCount > 0 {
-            enc.setDepthStencilState(depthState)
-            enc.setRenderPipelineState(pipelineSurface)
-            enc.setVertexBuffer(vb, offset: 0, index: 0)
-            for r in drawRanges {
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: r.count,
-                                          indexType: .uint32, indexBuffer: ib,
-                                          indexBufferOffset: r.offset * 4)
-            }
+
+        enc.setRenderPipelineState(pipelineSurface)
+        enc.setDepthStencilState(depthState)
+        for d in surfaceDraws where d.vertexCount > 0 {
+            enc.setVertexBuffer(d.buffer, offset: 0, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: d.vertexCount)
         }
         enc.endEncoding()
         cmd.present(drawable)
@@ -462,7 +453,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    // 导出 PNG：从当前 drawable 纹理读取像素（iOS 上 storageMode 为 shared）
+    // 导出 PNG：从当前 drawable 纹理读取像素
     private func makeImage(from texture: MTLTexture) -> UIImage? {
         let w = texture.width, h = texture.height
         let bpr = w * 4
@@ -473,7 +464,6 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             try texture.getBytes(raw, bytesPerRow: bpr,
                                  from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
         } catch { return nil }
-        // BGRA -> RGBA
         let ptr = raw.assumingMemoryBound(to: UInt8.self)
         for i in stride(from: 0, to: bpr * h, by: 4) {
             let b = ptr[i], r = ptr[i + 2]
@@ -490,10 +480,10 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private func colorFromHex(_ hex: String) -> SIMD4<Float> {
         let s = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         guard s.count == 6, let v = UInt32(s, radix: 16) else {
-            return SIMD4<Float>(0.2, 0.5, 0.95, 0.96)
+            return SIMD4<Float>(0.2, 0.5, 0.95, 1.0)
         }
         return SIMD4<Float>(Float((v >> 16) & 255) / 255,
                             Float((v >> 8) & 255) / 255,
-                            Float(v & 255) / 255, 0.96)
+                            Float(v & 255) / 255, 1.0)
     }
 }

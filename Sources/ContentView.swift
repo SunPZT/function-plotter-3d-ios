@@ -45,7 +45,14 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 14)
 
-                hintBar
+                VStack(spacing: 4) {
+                    if !store.diagInfo.isEmpty {
+                        Text(store.diagInfo)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    hintBar
+                }
             }
             .padding(.vertical, 10)
         }

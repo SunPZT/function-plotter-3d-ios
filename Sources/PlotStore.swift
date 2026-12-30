@@ -62,6 +62,8 @@ final class PlotStore: ObservableObject {
     }
 
     func remove(_ id: UUID) {
+        // 防止删除动画延时闭包重复触发重建（删空最后两条函数时尤其容易叠加）
+        guard surfaces.contains(where: { $0.id == id }) else { return }
         surfaces.removeAll { $0.id == id }
         sync(); save()
     }

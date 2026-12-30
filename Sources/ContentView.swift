@@ -11,7 +11,12 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 header
                 inputBar
-                if !store.surfaces.isEmpty {
+                if store.surfaces.isEmpty {
+                    Text("在上方输入表达式并点「添加」开始绘图")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(height: 50)
+                } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(store.surfaces) { s in

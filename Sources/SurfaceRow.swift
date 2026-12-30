@@ -8,6 +8,7 @@ struct SurfaceRow: View {
     @State private var deleting = false
     @State private var blurRadius: CGFloat = 0
     @State private var collapsed = false
+    @State private var removed = false
 
     private var color: Color { Color(hex: item.colorHex) }
 
@@ -102,17 +103,21 @@ struct SurfaceRow: View {
     }
 
     private func startDelete() {
-        guard !deleting else { return }
+        guard !deleting, !removed else { return }
         deleting = true
-        withAnimation(.easeOut(duration: 0.22)) { offset = 104 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-            withAnimation(.easeInOut(duration: 0.28)) { blurRadius = 8 }
+        withAnimation(.easeOut(duration: 0.20)) { offset = 104 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            guard self.deleting, !self.removed else { return }
+            withAnimation(.easeInOut(duration: 0.26)) { self.blurRadius = 8 }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.52) {
-            withAnimation(.easeIn(duration: 0.26)) { collapsed = true }
+            guard self.deleting, !self.removed else { return }
+            withAnimation(.easeIn(duration: 0.24)) { self.collapsed = true }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.80) {
-            store.remove(item.id)
+            guard self.deleting, !self.removed else { return }
+            self.removed = true
+            self.store.remove(self.item.id)
         }
     }
 }

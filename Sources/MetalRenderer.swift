@@ -275,8 +275,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     func rebuildGeometry() {
         let n = max(24, min(160, settings.resolution))
-        let x0 = settings.xMin, x1 = settings.xMax
-        let y0 = settings.yMin, y1 = settings.yMax
+        // 定义域兜底：正常数值之外一律回退默认范围，避免非有限值导致死循环或 NaN 几何
+        var x0 = settings.xMin, x1 = settings.xMax
+        var y0 = settings.yMin, y1 = settings.yMax
+        if !x0.isFinite || !x1.isFinite || !y0.isFinite || !y1.isFinite ||
+           x1 - x0 < 1e-4 || y1 - y0 < 1e-4 {
+            x0 = -5; x1 = 5; y0 = -5; y1 = 5
+        }
         let dx = (x1 - x0) / Double(n - 1)
         let dy = (y1 - y0) / Double(n - 1)
         let count = n * n
@@ -300,11 +305,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             }
             zGrid.append(grid)
         }
-        let zSpan = max(zMax - zMin, 1e-6)
+        // 空函数列表或全非法采样时，避免 inf / NaN 进入高度计算
+        let validZ = zMin.isFinite && zMax.isFinite && zMax >= zMin
+        let zSpan = validZ ? max(zMax - zMin, 1e-6) : 2.0
         // 抗极端值：用整幅跨度压缩，但限制高度缩放量级
         let heightScale: Double = settings.autoFitHeight ? 2.8 : 1.0
         let scale = heightScale / (settings.autoFitHeight ? zSpan : 3.0)
-        let zMid = settings.autoFitHeight ? (zMin + zMax) * 0.5 : 0.0
+        let zMid = (settings.autoFitHeight && validZ) ? (zMin + zMax) * 0.5 : 0.0
 
         var verts: [SurfaceVertex] = []
         var indices: [UInt32] = []
@@ -363,18 +370,21 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         // 网格 + 坐标轴（线段列表，合并成一个 buffer，一次 draw call）
         var lines: [SurfaceVertex] = []
-        let axisLen = Float(max(abs(x1), abs(x0), abs(y1), abs(y0), 6.0))
+        var axisLen = Float(max(max(abs(x1), abs(x0)), max(abs(y1), abs(y0)), 6.0))
+        if !axisLen.isFinite { axisLen = 6 }
         let nrm = SIMD4<Float>(0, 1, 0, 0)
         if settings.showGrid {
             let gc = SIMD4<Float>(0.62, 0.67, 0.76, 0.34)
-            let step = axisLen <= 6.1 ? Float(1.0) : Float(2.0)
+            let step: Float = axisLen <= 6.1 ? 1.0 : 2.0
             var v = -axisLen
-            while v <= axisLen + 0.001 {
+            var guardCount = 0
+            while v <= axisLen + 0.001 && guardCount < 256 {
                 lines.append(SurfaceVertex(position: SIMD4<Float>(v, 0, -axisLen, 0), normal: nrm, color: gc))
                 lines.append(SurfaceVertex(position: SIMD4<Float>(v, 0,  axisLen, 0), normal: nrm, color: gc))
                 lines.append(SurfaceVertex(position: SIMD4<Float>(-axisLen, 0, v, 0), normal: nrm, color: gc))
                 lines.append(SurfaceVertex(position: SIMD4<Float>( axisLen, 0, v, 0), normal: nrm, color: gc))
                 v += step
+                guardCount += 1
             }
         }
         let ax: [(SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)] = [
@@ -424,6 +434,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
               let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) else { return }
         enc.setCullMode(.none)
         enc.setVertexBuffer(uniformBuffer, offset: base, index: 1)
+        // Metal 顶点与片元各有独立实参表：fs_surface 也读取 buffer(1)，必须单独绑定
+        enc.setFragmentBuffer(uniformBuffer, offset: base, index: 1)
         enc.setDepthStencilState(depthStateLine)
         enc.setRenderPipelineState(pipelineLine)
         if let lb = lineVertexBuffer, lineVertexCount > 0 {

@@ -222,17 +222,26 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         pipeDesc.fragmentFunction = fsS
         pipeDesc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         pipeDesc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        #if compiler(>=6.0)
         pipeDesc.rasterSampleCount = 1
+        #else
+        pipeDesc.sampleCount = 1
+        #endif
         pipelineSurface = try dev.makeRenderPipelineState(descriptor: pipeDesc)
         pipeDesc.fragmentFunction = fsL
         pipelineLine = try dev.makeRenderPipelineState(descriptor: pipeDesc)
 
         let d = MTLDepthStencilDescriptor()
         d.depthCompareFunction = .less
-        d.isDepthWriteEnabled = true
         let dl = MTLDepthStencilDescriptor()
         dl.depthCompareFunction = .less
+        #if compiler(>=6.0)
+        d.isDepthWriteEnabled = true
         dl.isDepthWriteEnabled = false
+        #else
+        d.depthWriteEnabled = true
+        dl.depthWriteEnabled = false
+        #endif
         guard let ds = dev.makeDepthStencilState(descriptor: d),
               let dsl = dev.makeDepthStencilState(descriptor: dl),
               let ub = dev.makeBuffer(length: 256 * 3, options: .storageModeShared) else {

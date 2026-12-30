@@ -125,7 +125,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         view.autoResizeDrawable = true
         view.isPaused = true
         view.enableSetNeedsDisplay = true
-        (view.layer as? CAMetalLayer)?.sampleCount = 4   // 4x MSAA，边缘平滑且不掉帧
+        view.sampleCount = 4   // 4x MSAA，边缘平滑且不掉帧
 
         guard let lib = dev.makeDefaultLibrary() else {
             throw NSError(domain: "Metal", code: 2,
@@ -155,7 +155,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         pipeDesc.fragmentFunction = fsS
         pipeDesc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         pipeDesc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-        pipeDesc.sampleCount = 4
+        pipeDesc.rasterSampleCount = 4
         pipelineSurface = try dev.makeRenderPipelineState(descriptor: pipeDesc)
 
         pipeDesc.fragmentFunction = fsL

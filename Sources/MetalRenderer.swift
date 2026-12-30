@@ -401,7 +401,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         uniformSlot = (uniformSlot + 1) % 3
         let base = uniformSlot * 256
-        uniformBuffer.storeBytes(of: u, toByteOffset: base, as: Uniforms.self)
+        uniformBuffer.contents().advanced(by: base).copyMemory(from: &u, byteCount: MemoryLayout<Uniforms>.stride)
 
         guard let cmd = commandQueue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: passDesc) else { return }

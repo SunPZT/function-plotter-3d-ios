@@ -262,8 +262,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private func makeGeometryBuffer<T>(from values: [T]) -> MTLBuffer? {
         let byteCount = values.count * MemoryLayout<T>.stride
         guard byteCount > 0,
-              let buf = device.makeBuffer(length: byteCount, options: .storageModeShared),
-              let dst = buf.contents() else { return nil }
+              let buf = device.makeBuffer(length: byteCount, options: .storageModeShared) else { return nil }
+        let dst = buf.contents()
         values.withUnsafeBytes { src in
             guard let base = src.baseAddress else { return }
             dst.copyMemory(from: base, byteCount: byteCount)

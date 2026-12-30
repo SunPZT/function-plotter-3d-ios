@@ -257,6 +257,20 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     func requestDraw() { view.setNeedsDisplay() }
 
+    /// 安全创建几何缓冲：先分配 CPU 可写缓冲，再显式拷贝。
+    /// 避免部分 A11 / iOS 16 设备在 newBufferWithBytes + storageModePrivate 上驱动内部空指针崩溃。
+    private func makeGeometryBuffer<T>(from values: [T]) -> MTLBuffer? {
+        let byteCount = values.count * MemoryLayout<T>.stride
+        guard byteCount > 0,
+              let buf = device.makeBuffer(length: byteCount, options: .storageModeShared),
+              let dst = buf.contents() else { return nil }
+        values.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            dst.copyMemory(from: base, byteCount: byteCount)
+        }
+        return buf
+    }
+
     // MARK: - 几何重建（仅在函数/设置变化时调用，绝不在拖动时调用）
 
     func rebuildGeometry() {
@@ -342,12 +356,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             surfaceIndexBuffer = nil
             surfaceIndexCount = 0
         } else {
-            surfaceVertexBuffer = device.makeBuffer(bytes: verts,
-                length: verts.count * MemoryLayout<SurfaceVertex>.stride,
-                options: .storageModePrivate)
-            surfaceIndexBuffer = device.makeBuffer(bytes: indices,
-                length: indices.count * MemoryLayout<UInt32>.stride,
-                options: .storageModePrivate)
+            surfaceVertexBuffer = makeGeometryBuffer(from: verts)
+            surfaceIndexBuffer = makeGeometryBuffer(from: indices)
             surfaceIndexCount = indices.count
         }
 
@@ -377,9 +387,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             lines.append(SurfaceVertex(position: b, normal: nrm, color: c))
         }
         lineVertexCount = lines.count
-        lineVertexBuffer = lines.isEmpty ? nil : device.makeBuffer(bytes: lines,
-            length: lines.count * MemoryLayout<SurfaceVertex>.stride,
-            options: .storageModePrivate)
+        lineVertexBuffer = makeGeometryBuffer(from: lines)
 
         requestDraw()
     }

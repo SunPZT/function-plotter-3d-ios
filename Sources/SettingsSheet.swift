@@ -19,11 +19,11 @@ struct SettingsSheet: View {
                             Text("画质与性能").font(.headline)
                             stepperRow("网格精度",
                                        value: store.settings.resolution,
-                                       range: 32...120, step: 16,
+                                       range: 24...72, step: 8,
                                        format: { "\($0) × \($0)" }) { v in
                                 store.updateSettings { $0.resolution = v }
                             }
-                            Text("精度越高曲面越细腻；旋转拖动时不会重新计算网格，因此不影响跟手度。")
+                            Text("拖动和缩放时自动使用低精度，松手恢复精细；数值越高越细腻，加载会稍慢。")
                                 .font(.caption).foregroundStyle(.secondary)
                             toggleRow("自动适配高度", isOn: store.settings.autoFitHeight) { v in
                                 store.updateSettings { $0.autoFitHeight = v }

@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// SwiftUI Canvas 3D 投影画布：几何在 PlotStore 中缓存，拖动只做矩阵投影，
+/// SwiftUI Canvas 3D 投影画布：几何在后台一次性缓存为高/低两级 LOD，
+/// 拖动与缩放只做矩阵投影并合并为少量 Path 提交给 GPU 合成，
 /// 不依赖 Metal，彻底规避 A11 / iOS 16 驱动兼容问题。
 struct PlotCanvas: View {
     @ObservedObject var store: PlotStore
@@ -14,11 +15,10 @@ struct PlotCanvas: View {
     var body: some View {
         Canvas { ctx, size in
             let scene = store.project(camera: camera, size: size, fast: dragging)
+            ctx.fill(Path(CGRect(origin: .zero, size: size)),
+                     with: .color(Color(red: 0.97, green: 0.98, blue: 1.0)))
             for line in scene.lines {
-                var path = Path()
-                path.move(to: line.from)
-                path.addLine(to: line.to)
-                ctx.stroke(path, with: .color(line.color), lineWidth: line.width)
+                ctx.stroke(line.path, with: .color(line.color), lineWidth: line.width)
             }
             for surface in scene.surfaces {
                 for (color, path) in surface.paths {
@@ -87,11 +87,9 @@ func renderPlotPNG(store: PlotStore, camera: Camera3D) -> UIImage? {
         ctx.fill(CGRect(origin: .zero, size: size))
         for line in scene.lines {
             UIColor(line.color).setStroke()
-            let p = UIBezierPath()
-            p.move(to: line.from)
-            p.addLine(to: line.to)
-            p.lineWidth = line.width * 2
-            p.stroke()
+            ctx.cgContext.setLineWidth(line.width * 2)
+            ctx.cgContext.addPath(line.path.cgPath)
+            ctx.cgContext.strokePath()
         }
         for surface in scene.surfaces {
             for (color, path) in surface.paths {

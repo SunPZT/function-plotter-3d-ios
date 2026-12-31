@@ -10,15 +10,20 @@ final class PlotStore: ObservableObject {
     @Published var showSettings = false
     @Published var shareImage: UIImage?
     @Published var diagInfo = ""
+    @Published private(set) var meshing = false
 
     static let palette = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd",
                           "#ff7f0e", "#17becf", "#8c564b", "#e377c2"]
     private let saveKey = "function_plotter_3d_v1"
-    private var meshes: [SurfaceMesh] = []
+    private var highMeshes: [SurfaceMesh] = []
+    private var lowMeshes: [SurfaceMesh] = []
     private var rebuildPending = false
+    private var generation = 0
 
     init() {
         restore()
+        // 旧版本保存的高精度配置自动降到流畅档，避免加载卡顿
+        if settings.resolution > 72 { settings.resolution = 48 }
         if surfaces.isEmpty {
             _ = add("z=sin(x)cos(y)")
             _ = add("z=(x^2+y^2)/8-2")
@@ -26,17 +31,17 @@ final class PlotStore: ObservableObject {
         rebuildGeometry()
     }
 
-    /// 每帧投影：只读缓存几何，不重新求值表达式
+    /// 每帧投影：fast 时直接使用预先缓存好的低精度网格，零表达式求值
     func project(camera: Camera3D, size: CGSize, fast: Bool) -> ProjectedScene {
-        SurfaceGeometry.projectScene(meshes: meshes, settings: settings,
-                                     camera: camera, size: size, fast: fast)
+        SurfaceGeometry.projectScene(meshes: fast ? lowMeshes : highMeshes,
+                                     settings: settings, camera: camera, size: size)
     }
 
     func exportPNG(camera: Camera3D) {
         shareImage = renderPlotPNG(store: self, camera: camera)
     }
 
-    /// 合并连续变更，每轮 runloop 最多重建一次几何
+    /// 合并连续变更，每轮 runloop 最多调度一次几何重建
     private func sync() {
         guard !rebuildPending else { return }
         rebuildPending = true
@@ -46,54 +51,54 @@ final class PlotStore: ObservableObject {
         }
     }
 
+    /// 粗扫描 z 范围在主线程完成（很快），网格生成移动到后台线程，不阻塞界面和手势
     private func rebuildGeometry() {
+        generation += 1
+        let gen = generation
         let active = surfaces.filter { $0.visible }
         guard !active.isEmpty else {
-            meshes = []
+            highMeshes = []
+            lowMeshes = []
+            meshing = false
             diagInfo = "暂无曲面"
             return
         }
         let s = settings
-        let x0 = s.xMin.isFinite ? s.xMin : -5
-        let x1 = s.xMax.isFinite ? s.xMax : 5
-        let y0 = s.yMin.isFinite ? s.yMin : -5
-        let y1 = s.yMax.isFinite ? s.yMax : 5
-        let n = max(24, min(120, s.resolution))
-        let dx = (x1 - x0) / Double(n - 1)
-        let dy = (y1 - y0) / Double(n - 1)
-        guard dx > 1e-6, dy > 1e-6 else {
-            meshes = []
+        guard (s.xMax - s.xMin) > 1e-6, (s.yMax - s.yMin) > 1e-6 else {
+            highMeshes = []
+            lowMeshes = []
+            meshing = false
             diagInfo = "暂无曲面"
             return
         }
 
-        var zMin = Double.infinity, zMax = -Double.infinity
-        for item in active {
-            for j in 0..<n {
-                let y = y0 + Double(j) * dy
-                for i in 0..<n {
-                    let z = item.compiled.eval(x0 + Double(i) * dx, y)
-                    if z.isFinite {
-                        if z < zMin { zMin = z }
-                        if z > zMax { zMax = z }
-                    }
-                }
+        let range = SurfaceGeometry.scanHeightRange(exprs: active.map { $0.compiled }, settings: s)
+        let snap = active.map { ($0.id, $0.compiled, $0.colorHex) }
+        meshing = true
+        diagInfo = "正在生成曲面…"
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var hi: [SurfaceMesh] = []
+            var lo: [SurfaceMesh] = []
+            hi.reserveCapacity(snap.count)
+            lo.reserveCapacity(snap.count)
+            for item in snap {
+                let pair = SurfaceGeometry.buildLOD(id: item.0, expr: item.1, hex: item.2,
+                                                    settings: s, zMid: range.mid,
+                                                    scale: range.scale,
+                                                    activeCount: snap.count)
+                hi.append(pair.high)
+                lo.append(pair.low)
+            }
+            DispatchQueue.main.async {
+                guard let self = self, self.generation == gen else { return }
+                self.highMeshes = hi
+                self.lowMeshes = lo
+                self.meshing = false
+                let quads = hi.reduce(0) { $0 + $1.quads.count }
+                self.diagInfo = "\(hi.count) 个曲面 · \(quads * 2) 个三角面 · 拖动自动降精度"
             }
         }
-        let valid = zMin.isFinite && zMax.isFinite && zMax >= zMin
-        let zSpan = valid ? max(zMax - zMin, 1e-6) : 2.0
-        let scale = (s.autoFitHeight ? 2.8 : 1.0) / (s.autoFitHeight ? zSpan : 3.0)
-        let zMid = (s.autoFitHeight && valid) ? (zMin + zMax) * 0.5 : 0.0
-
-        var built: [SurfaceMesh] = []
-        for item in active {
-            built.append(SurfaceGeometry.buildMesh(
-                id: item.id, expr: item.compiled, hex: item.colorHex,
-                settings: s, zMid: zMid, scale: scale))
-        }
-        meshes = built
-        let tris = built.reduce(0) { $0 + $1.triangles.count }
-        diagInfo = "\(built.count) 个曲面 · \(tris) 个三角面"
     }
 
     @discardableResult

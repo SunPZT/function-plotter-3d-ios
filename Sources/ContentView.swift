@@ -79,22 +79,27 @@ struct ContentView: View {
     // MARK: - 背景（系统高斯模糊）
 
     private var backgroundGlow: some View {
+        // 用系统 GPU 渐变替代全屏大半径高斯模糊，减少每帧填充开销；
+        // 卡片仍保留 .ultraThinMaterial / .regularMaterial 系统高斯模糊
         ZStack {
             LinearGradient(colors: [
                 Color(red: 0.88, green: 0.93, blue: 1.0),
                 Color(red: 0.94, green: 0.90, blue: 0.99),
                 Color(red: 0.88, green: 0.97, blue: 0.96)
             ], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Circle().fill(Color(red: 0.45, green: 0.58, blue: 1.0).opacity(0.55))
-                .frame(width: 300, height: 300).offset(x: -140, y: -260)
-            Circle().fill(Color(red: 0.95, green: 0.48, blue: 0.68).opacity(0.45))
-                .frame(width: 280, height: 280).offset(x: 160, y: -230)
-            Circle().fill(Color(red: 0.32, green: 0.85, blue: 0.78).opacity(0.42))
-                .frame(width: 320, height: 320).offset(x: -120, y: 300)
-            Circle().fill(Color(red: 0.62, green: 0.48, blue: 1.0).opacity(0.40))
-                .frame(width: 300, height: 300).offset(x: 170, y: 280)
+            RadialGradient(colors: [
+                Color(red: 0.45, green: 0.58, blue: 1.0).opacity(0.40),
+                Color.clear
+            ], center: .topLeading, startRadius: 10, endRadius: 340)
+            RadialGradient(colors: [
+                Color(red: 0.95, green: 0.48, blue: 0.68).opacity(0.32),
+                Color.clear
+            ], center: .topTrailing, startRadius: 10, endRadius: 320)
+            RadialGradient(colors: [
+                Color(red: 0.32, green: 0.85, blue: 0.78).opacity(0.30),
+                Color.clear
+            ], center: .bottomLeading, startRadius: 10, endRadius: 340)
         }
-        .blur(radius: 48)
         .ignoresSafeArea()
     }
 

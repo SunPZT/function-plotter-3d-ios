@@ -32,7 +32,7 @@ struct Vec3 {
 /// 用一个四边形代替两个三角形：Path 段数减半，且消除对角线接缝
 struct SurfaceQuad {
     var a: Int, b: Int, c: Int, d: Int    // 逆时针：左上、右上、右下、左下
-    var band: Int                          // 0..3 光照档位
+    var band: Int                          // 0..<shadeBands 光照档位
     var cx: Float, cy: Float, cz: Float    // 面中心（深度排序备用）
 }
 
@@ -67,6 +67,8 @@ struct ProjectedScene {
 // MARK: - 几何与投影引擎
 
 enum SurfaceGeometry {
+    /// 光照档位：8 档过渡，避免 4 档时明显的阶梯色带
+    static let shadeBands = 8
 
     /// 粗采样估算所有曲面的 z 范围，避免主线程做全精度二次扫描
     static func scanHeightRange(exprs: [Expr3D], settings: PlotSettings) -> (mid: Double, scale: Double) {
@@ -99,10 +101,11 @@ enum SurfaceGeometry {
     static func buildLOD(id: UUID, expr: Expr3D, hex: String,
                          settings: PlotSettings, zMid: Double, scale: Double,
                          activeCount: Int) -> (high: SurfaceMesh, low: SurfaceMesh) {
-        let budgetPerSurface = max(160, 3400 / max(1, activeCount))
+        let budgetPerSurface = max(200, 4000 / max(1, activeCount))
         let capN = Int(sqrt(Double(budgetPerSurface))) + 1
-        let highN = max(16, min(72, min(settings.resolution, capN)))
-        let lowN = max(12, min(20, highN / 2))
+        let highN = max(18, min(72, min(settings.resolution, capN)))
+        // 快速档保证足够细腻，避免拖动时出现锯齿边缘，同时面数约为精细档 1/3
+        let lowN = max(18, min(30, Int(Double(highN) * 0.68)))
         let high = buildMesh(id: id, expr: expr, hex: hex, settings: settings,
                              zMid: zMid, scale: scale, n: highN, level: 0)
         let low = buildMesh(id: id, expr: expr, hex: hex, settings: settings,
@@ -114,7 +117,7 @@ enum SurfaceGeometry {
     static func buildMesh(id: UUID, expr: Expr3D, hex: String,
                           settings: PlotSettings, zMid: Double, scale: Double,
                           n: Int, level: Int) -> SurfaceMesh {
-        let n = max(10, min(72, n))
+        let n = max(12, min(72, n))
         let x0 = settings.xMin, x1 = settings.xMax
         let y0 = settings.yMin, y1 = settings.yMax
         let dx = (x1 - x0) / Double(n - 1)
@@ -124,7 +127,7 @@ enum SurfaceGeometry {
         verts.reserveCapacity(n * n)
         for j in 0..<n {
             let y = y0 + Double(j) * dy
-            let z = Float(y0 + Double(j) * dy)
+            let z = Float(y)
             for i in 0..<n {
                 let x = x0 + Double(i) * dx
                 let raw = (expr.eval(x, y) - zMid) * scale
@@ -135,6 +138,7 @@ enum SurfaceGeometry {
 
         let light = SIMD3<Float>(0.45, 0.82, 0.35)
         let ambient = settings.ambient
+        let bands = shadeBands
         var quads = [SurfaceQuad]()
         quads.reserveCapacity((n - 1) * (n - 1))
         for j in 0..<(n - 1) {
@@ -152,7 +156,7 @@ enum SurfaceGeometry {
                 // 双面光照：从下方观察时也能看到明暗层次
                 let diff = abs(dot(nrm, light))
                 let shade = min(1.0, max(0.0, ambient + diff * 0.72))
-                let band = min(3, max(0, Int(shade * 4)))
+                let band = min(bands - 1, max(0, Int(shade * Float(bands))))
                 let cx = (va.x + vb.x + vc.x + vd.x) * 0.25
                 let cy = (va.y + vb.y + vc.y + vd.y) * 0.25
                 let cz = (va.z + vb.z + vc.z + vd.z) * 0.25
@@ -162,9 +166,10 @@ enum SurfaceGeometry {
         }
 
         let col = parseHex(hex)
-        let factors: [Float] = [0.80, 0.98, 1.16, 1.34]
-        let bandRGB: [RGB] = factors.map { f in
-            (min(1, col.0 * f), min(1, col.1 * f), min(1, col.2 * f))
+        let bandsFloat = Float(bands - 1)
+        let bandRGB: [RGB] = (0..<bands).map { k in
+            let f: Float = 0.78 + 0.56 * Float(k) / bandsFloat
+            return (min(1, col.0 * f), min(1, col.1 * f), min(1, col.2 * f))
         }
         var sx: Float = 0, sy: Float = 0, sz: Float = 0
         for v in verts { sx += v.x; sy += v.y; sz += v.z }
@@ -243,25 +248,37 @@ enum SurfaceGeometry {
         var projected: [(mesh: SurfaceMesh, surface: ProjectedSurface)] = []
         var totalQuads = 0
         projected.reserveCapacity(meshes.count)
+        let bands = shadeBands
 
         for mesh in meshes {
             var pts = [CGPoint?](repeating: nil, count: mesh.verts.count)
             for k in 0..<mesh.verts.count {
                 pts[k] = project(mesh.verts[k])
             }
-            var bandPaths = [Path](repeating: Path(), count: 4)
+            var bandPaths = [Path](repeating: Path(), count: bands)
             for q in mesh.quads {
                 guard let pa = pts[q.a], let pb = pts[q.b],
                       let pc = pts[q.c], let pd = pts[q.d] else { continue }
-                bandPaths[q.band].move(to: pa)
-                bandPaths[q.band].addLine(to: pb)
-                bandPaths[q.band].addLine(to: pc)
-                bandPaths[q.band].addLine(to: pd)
+                // 屏幕空间微量外扩，覆盖相邻面抗锯齿产生的细白缝（条纹）
+                let mx = (pa.x + pb.x + pc.x + pd.x) * 0.25
+                let my = (pa.y + pb.y + pc.y + pd.y) * 0.25
+                @inline(__always)
+                func bleed(_ p: CGPoint) -> CGPoint {
+                    let dx = p.x - mx, dy = p.y - my
+                    let l = hypot(dx, dy)
+                    if l < 1e-3 { return p }
+                    let k = min(0.6, l * 0.10) / l
+                    return CGPoint(x: p.x + dx * k, y: p.y + dy * k)
+                }
+                bandPaths[q.band].move(to: bleed(pa))
+                bandPaths[q.band].addLine(to: bleed(pb))
+                bandPaths[q.band].addLine(to: bleed(pc))
+                bandPaths[q.band].addLine(to: bleed(pd))
                 bandPaths[q.band].closeSubpath()
                 totalQuads += 1
             }
             var out: [(color: Color, path: Path)] = []
-            for band in 0..<4 {
+            for band in 0..<bands {
                 if !bandPaths[band].isEmpty {
                     let r = mesh.bandRGB[band]
                     out.append((Color(red: Double(r.0), green: Double(r.1), blue: Double(r.2)),

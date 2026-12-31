@@ -25,11 +25,11 @@ struct Camera3D {
 
 // MARK: - 几何缓存（表达式或设置变化时算一次，拖动时完全不动）
 
-fileprivate struct Vec3 {
+struct Vec3 {
     var x: Float, y: Float, z: Float
 }
 
-private struct Triangle {
+struct Triangle {
     var a: Int, b: Int, c: Int
     var band: Int          // 0..3 光照档位
     var cx: Float, cy: Float, cz: Float   // 面中心（用于深度排序）

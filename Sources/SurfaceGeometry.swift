@@ -25,7 +25,7 @@ struct Camera3D {
 
 // MARK: - 几何缓存（表达式或设置变化时算一次，拖动时完全不动）
 
-private struct Vec3 {
+fileprivate struct Vec3 {
     var x: Float, y: Float, z: Float
 }
 
